@@ -1,4 +1,10 @@
 int main(void) {
     int a;
-    return 10 + 20;
+    a = 0;
+
+    while (a < 5) {
+        a = a + 1;
+    }
+
+    return a;
 }

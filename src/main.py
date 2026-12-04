@@ -1,14 +1,23 @@
 
 import argparse
 import sys
+import os
+import shutil
+import subprocess
+import tempfile
 from dataclasses import fields, is_dataclass
 
 from lexer import Lexer
 from parser import Parser
 from semantic_analyzer import SemanticAnalyzer
+from student_ir import StudentIRGenerator
+from student_ir_to_qbe import StudentIRToQBE
 from diagnostics import CompilerError
 
-VERSION = "1.4.0"
+VERSION = "1.8.0"
+BACKEND = "QBE"
+BACKEND_TARGET = "amd64_sysv"
+
 
 def read_source_file(filename):
     try:
@@ -17,21 +26,66 @@ def read_source_file(filename):
 
     except FileNotFoundError:
         raise CompilerError(
-            f"Source file '{filename}' not found",
-            0, 0, "E100"
+            f"Source file '{filename}' not found", 0, 0, "E100"
         )
 
     except UnicodeDecodeError:
         raise CompilerError(
-            "Source file is not valid UTF-8",
-            0, 0, "E101"
+            "Source file is not valid UTF-8", 0, 0, "E101"
         )
 
     except OSError as error:
         raise CompilerError(
-            f"Cannot read source file: {error}",
-            0, 0, "E102"
+            f"Cannot read source file: {error}", 0, 0, "E102"
         )
+
+
+def generate_qbe_assembly(qbe_path, ir_file, asm_file):
+    output_directory = os.path.dirname(os.path.abspath(asm_file))
+
+    file_descriptor, temporary_file = tempfile.mkstemp(
+        prefix=".cminor_",
+        suffix=".s.tmp",
+        dir=output_directory
+    )
+    os.close(file_descriptor)
+
+    try:
+        subprocess.run(
+            [
+                qbe_path,
+                "-t",
+                BACKEND_TARGET,
+                "-o",
+                temporary_file,
+                ir_file
+            ],
+            check=True
+        )
+
+        if not os.path.isfile(temporary_file):
+            raise OSError("QBE did not generate an assembly file.")
+
+        os.replace(temporary_file, asm_file)
+
+    finally:
+        if os.path.exists(temporary_file):
+            os.remove(temporary_file)
+
+
+def display_capabilities():
+    print("========== C MINOR COMPILER CAPABILITIES ==========")
+    print(f"Compiler version: {VERSION}")
+    print(f"Selected backend: {BACKEND}")
+    print(f"Backend target: {BACKEND_TARGET}")
+    print("Student IR generation: Supported")
+    print("Student IR to QBE IL: Supported")
+    print("QBE IL to assembly: Supported")
+    print("Assembly to object file: Supported")
+    print("Object file to executable: Supported")
+    print("Backend selection: QBE only")
+    print("===================================================")
+
 
 def display_tokens(tokens):
     print("\n========== TOKEN LIST ==========")
@@ -47,6 +101,7 @@ def display_tokens(tokens):
 
     print("========== END OF TOKENS ==========")
 
+
 def format_value(value):
     if value is None:
         return "None"
@@ -56,17 +111,14 @@ def format_value(value):
 
     return str(value)
 
+
 def display_ast(node, prefix="", is_last=True):
     if node is None:
         return
 
     if isinstance(node, list):
         for index, item in enumerate(node):
-            display_ast(
-                item,
-                prefix,
-                index == len(node) - 1
-            )
+            display_ast(item, prefix, index == len(node) - 1)
         return
 
     if not is_dataclass(node):
@@ -115,22 +167,25 @@ def display_ast(node, prefix="", is_last=True):
             index == len(children) - 1
         )
 
+
 def main():
     cli_parser = argparse.ArgumentParser(
         description="C Minor Compiler",
-        epilog="Example: python main.py test.c --dump-ast"
+        epilog="Example: python3 main.py test.c --build"
     )
 
-    cli_parser.add_argument(
-        "source",
-        nargs="?",
-        help="C Minor source file"
-    )
-
+    cli_parser.add_argument("source", nargs="?")
     cli_parser.add_argument("--dump-tokens", action="store_true")
     cli_parser.add_argument("--dump-ast", action="store_true")
     cli_parser.add_argument("--dump-symbols", action="store_true")
+    cli_parser.add_argument("--dump-ir", action="store_true")
+    cli_parser.add_argument("--dump-student-ir", action="store_true")
+    cli_parser.add_argument("--emit-student-ir", action="store_true")
+    cli_parser.add_argument("--emit-ir", action="store_true")
+    cli_parser.add_argument("--emit-asm", action="store_true")
+    cli_parser.add_argument("--build", action="store_true")
     cli_parser.add_argument("--check", action="store_true")
+    cli_parser.add_argument("--capabilities", action="store_true")
 
     cli_parser.add_argument(
         "--version",
@@ -140,6 +195,10 @@ def main():
 
     args = cli_parser.parse_args()
 
+    if args.capabilities:
+        display_capabilities()
+        return 0
+
     if not args.source:
         cli_parser.print_help()
         return 0
@@ -148,39 +207,147 @@ def main():
         args.dump_tokens
         or args.dump_ast
         or args.dump_symbols
+        or args.dump_ir
+        or args.dump_student_ir
+        or args.emit_student_ir
+        or args.emit_ir
+        or args.emit_asm
+        or args.build
         or args.check
     ):
         args.check = True
 
     try:
-        # Step 1: Read source code
         source_code = read_source_file(args.source)
 
-        # Step 2: Lexical analysis
         lexer = Lexer(source_code, args.source)
         tokens = lexer.tokenize()
 
         if args.dump_tokens:
             display_tokens(tokens)
 
-        # Step 3: Syntax analysis
         syntax_tree = Parser(tokens).parse_program()
 
-        # Step 4: Semantic analysis
         analyzer = SemanticAnalyzer()
         symbol_table = analyzer.analyze(syntax_tree)
 
-        # Step 5: Display AST
         if args.dump_ast:
             print("\n========== ABSTRACT SYNTAX TREE ==========")
             display_ast(syntax_tree)
             print("========== END OF AST ==========")
 
-        # Step 6: Display symbol table
         if args.dump_symbols:
             print(symbol_table.dump())
 
-        # Step 7: Check result
+        base_name = os.path.splitext(args.source)[0]
+
+        student_ir_file = base_name + ".ir"
+        ir_file = base_name + ".ssa"
+        asm_file = base_name + ".s"
+        object_file = base_name + ".o"
+        executable_file = base_name + "_program"
+
+        needs_backend = (
+            args.dump_ir
+            or args.emit_ir
+            or args.emit_asm
+            or args.build
+        )
+
+        needs_student_ir = (
+            args.dump_student_ir
+            or args.emit_student_ir
+            or needs_backend
+        )
+
+        student_ir_code = None
+
+        if needs_student_ir:
+            student_ir_code = StudentIRGenerator().generate(syntax_tree)
+
+        if args.dump_student_ir:
+            print(
+                "\n========== STUDENT INTERMEDIATE REPRESENTATION =========="
+            )
+            print(student_ir_code)
+            print("========== END OF STUDENT IR ==========")
+
+        if args.emit_student_ir:
+            with open(student_ir_file, "w", encoding="utf-8") as file:
+                file.write(student_ir_code)
+
+            print(f"\nStudent IR generated: {student_ir_file}")
+
+        ir_code = None
+
+        if needs_backend:
+            ir_code = StudentIRToQBE().translate(student_ir_code)
+
+        if args.dump_ir:
+            print("\n========== QBE INTERMEDIATE REPRESENTATION ==========")
+            print(ir_code)
+            print("========== END OF QBE IR ==========")
+
+        if args.emit_ir or args.emit_asm or args.build:
+            with open(student_ir_file, "w", encoding="utf-8") as file:
+                file.write(student_ir_code)
+
+            with open(ir_file, "w", encoding="utf-8") as file:
+                file.write(ir_code)
+
+            print(f"\nStudent IR generated: {student_ir_file}")
+            print(f"QBE IL generated: {ir_file}")
+
+        if args.emit_asm or args.build:
+            qbe_path = shutil.which("qbe")
+
+            if not qbe_path:
+                print(
+                    "Error: QBE is not installed or not in PATH.",
+                    file=sys.stderr
+                )
+                return 1
+
+            generate_qbe_assembly(qbe_path, ir_file, asm_file)
+
+            print(f"QBE assembly generated: {asm_file}")
+
+        if args.build:
+            gcc_path = shutil.which("gcc")
+
+            if not gcc_path:
+                print(
+                    "Error: GCC is not installed or not in PATH.",
+                    file=sys.stderr
+                )
+                return 1
+
+            subprocess.run(
+                [
+                    gcc_path,
+                    "-c",
+                    asm_file,
+                    "-o",
+                    object_file
+                ],
+                check=True
+            )
+
+            print(f"Object file generated: {object_file}")
+
+            subprocess.run(
+                [
+                    gcc_path,
+                    "-no-pie",
+                    object_file,
+                    "-o",
+                    executable_file
+                ],
+                check=True
+            )
+
+            print(f"Executable generated: {executable_file}")
+
         if args.check:
             print("\nLexical analysis successful.")
             print("Syntax analysis successful.")
@@ -192,6 +359,22 @@ def main():
     except CompilerError as error:
         print(error, file=sys.stderr)
         return 1
+
+    except (ValueError, KeyError) as error:
+        print(f"IR generation error: {error}", file=sys.stderr)
+        return 1
+
+    except subprocess.CalledProcessError as error:
+        print(
+            f"External compiler command failed: {error}",
+            file=sys.stderr
+        )
+        return 1
+
+    except OSError as error:
+        print(f"Compilation error: {error}", file=sys.stderr)
+        return 1
+
 
 if __name__ == "__main__":
     sys.exit(main())

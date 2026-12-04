@@ -1,0 +1,36 @@
+
+========== QBE INTERMEDIATE REPRESENTATION ==========
+export function w $add_six(w %arg0, w %arg1, w %arg2, w %arg3, w %arg4, w %arg5) {
+@start
+    %v0 =l alloc4 4
+    %v1 =l alloc4 4
+    %v2 =l alloc4 4
+    %v3 =l alloc4 4
+    %v4 =l alloc4 4
+    %v5 =l alloc4 4
+    storew %arg0, %v0
+    storew %arg1, %v1
+    storew %arg2, %v2
+    storew %arg3, %v3
+    storew %arg4, %v4
+    storew %arg5, %v5
+    %load0 =w loadw %v0
+    %load1 =w loadw %v1
+    %t1 =w add %load0, %load1
+    %load2 =w loadw %v2
+    %t2 =w add %t1, %load2
+    %load3 =w loadw %v3
+    %t3 =w add %t2, %load3
+    %load4 =w loadw %v4
+    %t4 =w add %t3, %load4
+    %load5 =w loadw %v5
+    %t5 =w add %t4, %load5
+    ret %t5
+}
+export function w $main() {
+@start
+    %t6 =w call $add_six(w 1, w 2, w 3, w 4, w 5, w 6)
+    ret %t6
+}
+
+========== END OF QBE IR ==========

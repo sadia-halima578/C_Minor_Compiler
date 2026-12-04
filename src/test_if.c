@@ -1,10 +1,10 @@
 int main(void) {
     int a;
-    a = 10;
+    a = 3;
 
     if (a > 5) {
         return 1;
-    } else {
-        return 0;
     }
+
+    return 0;
 }
